@@ -1,5 +1,7 @@
 package com.example.sploot.ui.screens
 
+import com.example.sploot.ui.dream.DreamButton
+import com.example.sploot.ui.dream.DreamOutlinedButton
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -155,7 +157,7 @@ fun ExportScreen(viewModel: ExportViewModel) {
                             )
                         }
                     }
-                    Button(
+                    DreamButton(
                         onClick = { treePicker.launch(null) },
                         enabled = ui.selected != null && !ui.running,
                     ) { Text("Choose destination & export") }

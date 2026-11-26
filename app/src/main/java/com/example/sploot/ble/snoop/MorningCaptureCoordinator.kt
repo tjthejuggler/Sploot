@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.example.sploot.R
+import com.example.sploot.SleepDates
 import com.example.sploot.data.repo.RecoveryRepository
 import com.example.sploot.data.repo.SleepSummary
 import com.example.sploot.processing.ProcessNightUseCase
@@ -17,6 +18,7 @@ import com.example.sploot.processing.ProcessingState
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -201,8 +203,12 @@ class MorningCaptureCoordinator(
                     TAG,
                     "pulling sensor recording ${rec.entry.path} (${rec.entry.size} B, ${rec.samples.size} PPI)",
                 )
+                // sleep² convention: a night is dated by its wake-up morning,
+                // not the evening the recording started (entry.date) — the
+                // same date the diary list shows for this night.
+                val nightDate = nightDateLabel(rec)
                 _status.value = Status.Running(
-                    "downloading ${rec.entry.date} night from $deviceLabel " +
+                    "downloading the $nightDate night from $deviceLabel " +
                         "(${rec.entry.size / 1024} KB)",
                 )
                 // A previous failed run may have left a ghost session row
@@ -224,7 +230,7 @@ class MorningCaptureCoordinator(
                         val s = state.summary
                         _status.value = Status.Done(
                             buildString {
-                                append("Captured from sensor: ${rec.entry.path}")
+                                append("Captured the $nightDate night from sensor: ${rec.entry.path}")
                                 if (s != null) {
                                     append(" — sleep ${fmtMin(s.tstMin)}, deep ${fmtMin(s.deepMin)}, REM ${fmtMin(s.remMin)}")
                                 }
@@ -449,3 +455,22 @@ class MorningCaptureCoordinator(
         private const val FEATURE_TIMEOUT_MS = 10_000L
     }
 }
+
+/**
+ * Wake-up morning of a recovered sensor recording, in the diary's date format.
+ *
+ * The sensor's [PolarOfflineRecordingEntry.date] is the recording START (the
+ * evening the sleep began), which is a day earlier than how the diary labels
+ * the night. Following the sleep² convention ([SleepDates.nightDate]) the
+ * night belongs to the morning of its last beat — the same date the Home list
+ * shows for it. Falls back to the start date when no samples were decoded.
+ */
+internal fun nightDateLabel(rec: PolarOfflineRecordingPuller.Recovered): String {
+    val startMs = rec.entry.date.time
+    val endMs = rec.samples.lastOrNull()?.timestampMs ?: startMs
+    return NIGHT_DATE_FMT.format(SleepDates.nightDate(startMs, endMs))
+}
+
+/** Same day format as the diary list header (HomeScreen.listDayFmt). */
+private val NIGHT_DATE_FMT: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("EEEE, MMMM d", Locale.getDefault())

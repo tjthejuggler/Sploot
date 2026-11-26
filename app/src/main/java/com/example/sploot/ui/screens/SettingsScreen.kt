@@ -1,5 +1,7 @@
 package com.example.sploot.ui.screens
 
+import com.example.sploot.ui.dream.DreamButton
+import com.example.sploot.ui.dream.DreamOutlinedButton
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -285,18 +287,18 @@ fun SettingsScreen(viewModel: SettingsViewModel, onOpenExport: () -> Unit = {}) 
                     }
                 }
                 val restaging by viewModel.restaging.collectAsState()
-                Button(
+                DreamButton(
                     enabled = !restaging,
                     onClick = { viewModel.restageAllNights() },
                 ) { Text(if (restaging) "Re-staging…" else "Re-stage all nights with current engine") }
-                Button(onClick = {
+                DreamButton(onClick = {
                     pendingEngine = ui.engineId
                     modelUri = null
                     modelPicker.launch(arrayOf("*/*"))
                 }) { Text("Install replacement model (.onnx)") }
                 if (modelUri != null) {
                     Text("Now pick the metadata .json…", style = MaterialTheme.typography.labelSmall)
-                    Button(onClick = { modelPicker.launch(arrayOf("*/*")) }) { Text("Pick metadata JSON") }
+                    DreamButton(onClick = { modelPicker.launch(arrayOf("*/*")) }) { Text("Pick metadata JSON") }
                 }
             }
         }
@@ -308,7 +310,7 @@ fun SettingsScreen(viewModel: SettingsViewModel, onOpenExport: () -> Unit = {}) 
                     "Exempt Sploot from battery optimizations so overnight recording is not killed.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                Button(onClick = {
+                DreamButton(onClick = {
                     runCatching {
                         context.startActivity(
                             Intent(
@@ -332,7 +334,7 @@ fun SettingsScreen(viewModel: SettingsViewModel, onOpenExport: () -> Unit = {}) 
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Button(onClick = onOpenExport) { Text("Open export screen") }
+                DreamButton(onClick = onOpenExport) { Text("Open export screen") }
             }
         }
 
@@ -388,7 +390,7 @@ private fun AutomaticCaptureCard(viewModel: SettingsViewModel) {
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Button(onClick = { viewModel.testFetch() }, enabled = !ui.testBusy) {
+                DreamButton(onClick = { viewModel.testFetch() }, enabled = !ui.testBusy) {
                     Text(if (ui.testBusy) "Fetching…" else "Test fetch now")
                 }
                 if (ui.testBusy) CircularProgressIndicator(Modifier.height(18.dp))
@@ -435,7 +437,7 @@ private fun SensorCard(
             )
             Text("Battery: ${battery?.let { "$it%" } ?: "--"}")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
+                DreamButton(
                     onClick = {
                         if (viewModel.scanning.value) {
                             viewModel.stopScan()
@@ -449,7 +451,7 @@ private fun SensorCard(
                     Text(if (scanning) "Stop scan" else "Scan for devices")
                 }
                 if (lastDevice != null) {
-                    OutlinedButton(onClick = { viewModel.connect(lastDevice!!) }) { Text("Reconnect") }
+                    DreamOutlinedButton(onClick = { viewModel.connect(lastDevice!!) }) { Text("Reconnect") }
                 }
             }
             if (discovered.isNotEmpty()) {
@@ -464,7 +466,7 @@ private fun SensorCard(
                             Text(d.name.ifBlank { d.deviceId })
                             Text("RSSI ${d.rssi}", style = MaterialTheme.typography.labelSmall)
                         }
-                        Button(onClick = { viewModel.connect(d.deviceId, d.name) }) { Text("Pair") }
+                        DreamButton(onClick = { viewModel.connect(d.deviceId, d.name) }) { Text("Pair") }
                     }
                 }
             }

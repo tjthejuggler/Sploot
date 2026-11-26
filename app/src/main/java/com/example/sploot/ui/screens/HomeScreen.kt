@@ -1,5 +1,7 @@
 package com.example.sploot.ui.screens
 
+import com.example.sploot.ui.dream.DreamButton
+import com.example.sploot.ui.dream.DreamOutlinedButton
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -452,10 +454,10 @@ fun HomeScreen(
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(cs.message, style = MaterialTheme.typography.bodySmall)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(onClick = { viewModel.captureLastNight() }) {
+                                        DreamButton(onClick = { viewModel.captureLastNight() }) {
                                             Text("Try again")
                                         }
-                                        OutlinedButton(onClick = { snoopPicker.launch(arrayOf("*/*")) }) {
+                                        DreamOutlinedButton(onClick = { snoopPicker.launch(arrayOf("*/*")) }) {
                                             Text("Import btsnoop log")
                                         }
                                     }
@@ -491,7 +493,7 @@ fun HomeScreen(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (!recording.active) {
-                                Button(
+                                DreamButton(
                                     onClick = {
                                         if (Build.VERSION.SDK_INT >= 33) {
                                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -501,7 +503,7 @@ fun HomeScreen(
                                     enabled = lastDevice != null,
                                 ) { Text("Start overnight recording") }
                             } else {
-                                Button(onClick = { viewModel.stopRecording() }) { Text("Stop recording") }
+                                DreamButton(onClick = { viewModel.stopRecording() }) { Text("Stop recording") }
                             }
                         }
                     }
@@ -530,10 +532,10 @@ fun HomeScreen(
                                         color = MaterialTheme.colorScheme.onErrorContainer,
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(onClick = { viewModel.recoverOrphan(o) }) {
+                                        DreamButton(onClick = { viewModel.recoverOrphan(o) }) {
                                             Text("Recover & process")
                                         }
-                                        OutlinedButton(onClick = { viewModel.dismissOrphan(o) }) {
+                                        DreamOutlinedButton(onClick = { viewModel.dismissOrphan(o) }) {
                                             Text("Ignore")
                                         }
                                     }

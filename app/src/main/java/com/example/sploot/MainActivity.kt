@@ -23,8 +23,15 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -46,6 +53,8 @@ import com.example.sploot.ui.screens.ProcessingViewModel
 import com.example.sploot.ui.screens.RecordViewModel
 import com.example.sploot.ui.screens.SettingsScreen
 import com.example.sploot.ui.screens.SettingsViewModel
+import com.example.sploot.ui.dream.DreamFadeController
+import com.example.sploot.ui.dream.DreamLinger
 import com.example.sploot.ui.screens.NightDetailScreen
 import com.example.sploot.ui.screens.NightDetailViewModel
 import com.example.sploot.ui.screens.TrendsScreen
@@ -78,6 +87,16 @@ private val destinations = listOf(
 fun SplootApp(container: AppContainer) {
     val nav: NavHostController = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
+
+    // dream: every navigation re-rolls the lingering dissolve — its sweep
+    // angle, softness and how long the old screen is remembered for.
+    val dreamFade = remember { DreamFadeController() }
+    var lastDestId by remember { mutableIntStateOf(Int.MIN_VALUE) }
+    val destId = backStack?.destination?.id ?: Int.MIN_VALUE
+    if (destId != lastDestId) {
+        lastDestId = destId
+        dreamFade.onNavigate()
+    }
     val currentRoute = backStack?.destination?.route
 
     Scaffold(
@@ -143,15 +162,23 @@ fun SplootApp(container: AppContainer) {
             navController = nav,
             startDestination = "home",
             modifier = Modifier.padding(innerPadding),
+            // dream: the outgoing screen lingers well beyond a normal
+            // cross-fade; DreamLinger makes its letting-go uneven.
+            enterTransition = { fadeIn(tween((dreamFade.lingerMs * 0.5f).toInt(), easing = LinearEasing)) },
+            exitTransition = { fadeOut(tween(dreamFade.lingerMs, easing = LinearEasing)) },
+            popEnterTransition = { fadeIn(tween((dreamFade.lingerMs * 0.5f).toInt(), easing = LinearEasing)) },
+            popExitTransition = { fadeOut(tween(dreamFade.lingerMs, easing = LinearEasing)) },
         ) {
             composable("home") {
                 val vm: RecordViewModel = viewModel(factory = RecordViewModel.factory(container))
-                HomeScreen(
-                    viewModel = vm,
-                    onProcessRecorded = { sid -> nav.navigate("processing/$sid") },
-                    onProcessSnoop = { sid, uri -> nav.navigate("processing/$sid?snoopUri=$uri") },
-                    onOpenNight = { sid -> nav.navigate("night/$sid") },
-                )
+                DreamLinger(dreamFade) {
+                    HomeScreen(
+                        viewModel = vm,
+                        onProcessRecorded = { sid -> nav.navigate("processing/$sid") },
+                        onProcessSnoop = { sid, uri -> nav.navigate("processing/$sid?snoopUri=$uri") },
+                        onOpenNight = { sid -> nav.navigate("night/$sid") },
+                    )
+                }
             }
 
             composable(
@@ -160,10 +187,12 @@ fun SplootApp(container: AppContainer) {
             ) { entry ->
                 val sid = entry.arguments?.getString("sessionId") ?: return@composable
                 val vm: NightDetailViewModel = viewModel(factory = NightDetailViewModel.factory(container))
-                NightDetailScreen(
-                    viewModel = vm,
-                    sessionId = sid,
-                )
+                DreamLinger(dreamFade) {
+                    NightDetailScreen(
+                        viewModel = vm,
+                        sessionId = sid,
+                    )
+                }
             }
 
             composable(
@@ -180,31 +209,33 @@ fun SplootApp(container: AppContainer) {
                 val snoop = entry.arguments?.getString("snoopUri")?.takeIf { it.isNotBlank() }
                     ?.let(android.net.Uri::parse)
                 val vm: ProcessingViewModel = viewModel(factory = ProcessingViewModel.factory(container))
-                ProcessingScreen(
-                    sessionId = sid,
-                    snoopUri = snoop,
-                    viewModel = vm,
-                    onDone = { doneId ->
-                        nav.navigate("night/$doneId") {
-                            popUpTo("home")
-                        }
-                    },
-                )
+                DreamLinger(dreamFade) {
+                    ProcessingScreen(
+                        sessionId = sid,
+                        snoopUri = snoop,
+                        viewModel = vm,
+                        onDone = { doneId ->
+                            nav.navigate("night/$doneId") {
+                                popUpTo("home")
+                            }
+                        },
+                    )
+                }
             }
 
             composable("trends") {
                 val vm: TrendsViewModel = viewModel(factory = TrendsViewModel.factory(container))
-                TrendsScreen(vm)
+                DreamLinger(dreamFade) { TrendsScreen(vm) }
             }
 
             composable("export") {
                 val vm: ExportViewModel = viewModel(factory = ExportViewModel.factory(container))
-                ExportScreen(vm)
+                DreamLinger(dreamFade) { ExportScreen(vm) }
             }
 
             composable("settings") {
                 val vm: SettingsViewModel = viewModel(factory = SettingsViewModel.factory(container))
-                SettingsScreen(vm, onOpenExport = { nav.navigate("export") })
+                DreamLinger(dreamFade) { SettingsScreen(vm, onOpenExport = { nav.navigate("export") }) }
             }
         }
     }

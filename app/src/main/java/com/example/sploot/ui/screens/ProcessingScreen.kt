@@ -1,5 +1,7 @@
 package com.example.sploot.ui.screens
 
+import com.example.sploot.ui.dream.DreamButton
+import com.example.sploot.ui.dream.DreamOutlinedButton
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -111,7 +113,7 @@ fun ProcessingScreen(
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                     Text(s.message, Modifier.padding(16.dp))
                 }
-                Button(onClick = { onDone(sessionId) }) { Text("Back") }
+                DreamButton(onClick = { onDone(sessionId) }) { Text("Back") }
             }
             is ProcessingState.Done -> {
                 Text("Done", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.secondary)
