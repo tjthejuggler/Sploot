@@ -2,6 +2,8 @@ package com.example.sploot
 
 import android.app.Application
 import com.example.sploot.di.AppContainer
+import com.example.sploot.tailbridge.Spo2SyncCoordinator
+import com.example.sploot.tailbridge.Spo2SyncWorker
 import kotlinx.coroutines.launch
 
 /** Application entry: owns the manual-DI [AppContainer] singleton. */
@@ -13,8 +15,30 @@ class SplootApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        // Daily safety net for the Garmin SpO2 catch-up (idempotent).
+        runCatching { Spo2SyncWorker.schedule(this) }
+            .onFailure { android.util.Log.w(TAG, "spo2 worker schedule failed", it) }
         container.appScope.launch {
             runCatching { container.settingsStore.warmCache() }
+                .onFailure { android.util.Log.w(TAG, "settings warmCache failed", it) }
+            // Garmin SpO2 (TailBridge): pull last night's curve on app open —
+            // one discovery request + one per missing night, never polling.
+            // Runs alongside the Polar capture; a bridge that is off or
+            // unreachable is a silent no-op retried next open / by the worker.
+            runCatching {
+                container.refreshTailBridgeClient()
+                val outcome = container.spo2Sync.sync()
+                val msg = outcome.message()
+                if (outcome !is Spo2SyncCoordinator.Outcome.NotConfigured &&
+                    outcome !is Spo2SyncCoordinator.Outcome.Disabled
+                ) {
+                    container.settingsStore.recordSpo2Sync(
+                        msg,
+                        success = outcome is Spo2SyncCoordinator.Outcome.Synced ||
+                            outcome is Spo2SyncCoordinator.Outcome.UpToDate,
+                    )
+                }
+            }.onFailure { android.util.Log.w(TAG, "spo2 app-open sync failed", it) }
             // One-shot migration: re-stage nights still staged by the legacy
             // heuristic engine with the raw-IBI network (2026-11-14). Skips
             // silently when everything is already on the target engine.
@@ -38,5 +62,9 @@ class SplootApplication : Application() {
                 runCatching { container.morningCapture.maybeAutoCapture() }
             }
         }
+    }
+
+    companion object {
+        private const val TAG = "SplootApp"
     }
 }

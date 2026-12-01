@@ -144,3 +144,36 @@ data class DailyBaselineEntity(
     val sleepScore: Int?,
     val recoveryScore: Int?,
 )
+
+/**
+ * One row per night: the overnight SpO2 (pulse ox) curve recorded by the
+ * Garmin watch, pulled from the TailBridge. Keyed by the wake-up morning
+ * ([com.example.sploot.SleepDates.nightDate]) — the same date Garmin and the
+ * diary use — so a Sploot session and its oxygen curve line up by date.
+ *
+ * The per-minute samples are kept as a compact JSON array of
+ * `[epochMs, spo2, confidence]` triples rather than ~500 child rows: the
+ * curve is only ever read as a whole, for one night, for the chart.
+ */
+@Entity(tableName = "spo2_nights")
+data class Spo2NightEntity(
+    /** Wake-up morning, ISO local date, e.g. "2026-12-01". */
+    @PrimaryKey val date: String,
+    /** First/last sample, UTC epoch ms. */
+    val startEpochMs: Long,
+    val endEpochMs: Long,
+    /** Garmin's sleep window for the night, UTC epoch ms (nullable — not every night has one). */
+    val sleepStartEpochMs: Long?,
+    val sleepEndEpochMs: Long?,
+    /** Nominal sample spacing in seconds (Garmin sleep pulse ox = 60). */
+    val epochS: Int,
+    val avg: Double,
+    val lowest: Int,
+    val highest: Int,
+    /** Mean HR during the SpO2 readings, bpm (Garmin "averageSpO2HR"). */
+    val hrAvg: Double?,
+    /** JSON `[[epochMs, spo2, confidence], ...]` sorted by time; confidence may be null. */
+    val samplesJson: String,
+    /** When this row was fetched from the bridge, UTC epoch ms. */
+    val fetchedAtEpochMs: Long,
+)

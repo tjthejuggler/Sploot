@@ -1,5 +1,8 @@
 package com.example.sploot
 
+import com.example.sploot.data.db.Spo2NightDao
+import com.example.sploot.data.db.Spo2NightEntity
+
 import com.example.sploot.ble.HrSample
 import com.example.sploot.ble.IbiSample
 import com.example.sploot.ble.IbiSource
@@ -99,6 +102,14 @@ private class FakeDb : SplootDatabase() {
         override suspend fun range(fromDate: String, toDate: String): List<DailyBaselineEntity> =
             rows.keys.sorted().filter { it in fromDate..toDate }.map { rows.getValue(it) }
         override suspend fun all(): List<DailyBaselineEntity> = rows.values.sortedBy { it.date }
+        override suspend fun delete(date: String) { rows.remove(date) }
+    }
+    val spo2 = object : Spo2NightDao {
+        val rows = mutableMapOf<String, Spo2NightEntity>()
+        override suspend fun upsert(row: Spo2NightEntity) { rows[row.date] = row }
+        override suspend fun byDate(date: String): Spo2NightEntity? = rows[date]
+        override suspend fun dates(): List<String> = rows.keys.sorted()
+        override suspend fun delete(date: String) { rows.remove(date) }
     }
     override fun sessionDao(): SessionDao = sessions
     override fun epochFeatureDao(): EpochFeatureDao = features
@@ -106,6 +117,7 @@ private class FakeDb : SplootDatabase() {
     override fun rawIntervalDao(): RawIntervalDao = intervals
     override fun comparisonDao(): ComparisonDao = comparisons
     override fun dailyBaselineDao(): DailyBaselineDao = baselines
+    override fun spo2NightDao(): Spo2NightDao = spo2
 }
 
 /** Deterministic uniform-probability engine — enough for structural tests. */

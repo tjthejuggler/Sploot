@@ -19,6 +19,11 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Shared secret for the on-device live TailBridge test (Spo2LiveSyncTest).
+        // Read from gradle.properties / -P so it never lives in source control;
+        // empty by default, which only disables that one optional test.
+        buildConfigField("String", "TEST_BRIDGE_KEY", "\"${project.findProperty("TAILBRIDGE_KEY") ?: ""}\"")
     }
 
     buildTypes {
@@ -36,6 +41,7 @@ android {
     buildFeatures {
         compose = true
         aidl = true
+        buildConfig = true
     }
 }
 
@@ -82,6 +88,9 @@ dependencies {
     // Shizuku: automated btsnoop_hci.log capture with shell (uid 2000) privileges
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
+
+    // WorkManager: once-daily TailBridge SpO2 catch-up, network-constrained
+    implementation(libs.androidx.work.runtime.ktx)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

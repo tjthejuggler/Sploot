@@ -25,6 +25,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,6 +47,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.sploot.ble.SensorStatus
 import com.example.sploot.di.AppContainer
 import com.example.sploot.ml.EngineRegistry
+import com.example.sploot.tailbridge.Spo2SyncCoordinator
+import com.example.sploot.tailbridge.TailBridgeClient
 import com.example.sploot.ui.components.NightCard
 import com.example.sploot.ui.components.SectionTitle
 import android.Manifest
@@ -63,6 +66,13 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         val autoEnabled: Boolean = true,
         val testBusy: Boolean = false,
         val testResult: String? = null,
+        // TailBridge (Garmin SpO2)
+        val bridgeUrl: String = "",
+        val bridgeKey: String = "",
+        val spo2Auto: Boolean = true,
+        val bridgeBusy: Boolean = false,
+        val bridgeResult: String? = null,
+        val spo2LastSync: String = "",
     )
 
     private val _ui = MutableStateFlow(Ui())
@@ -112,6 +122,21 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             container.settingsStore.engineId.collect { id ->
                 _ui.value = _ui.value.copy(engineId = id)
+            }
+        }
+        viewModelScope.launch {
+            container.settingsStore.tailBridgeUrl.collect { _ui.value = _ui.value.copy(bridgeUrl = it) }
+        }
+        viewModelScope.launch {
+            container.settingsStore.tailBridgeKey.collect { _ui.value = _ui.value.copy(bridgeKey = it) }
+        }
+        viewModelScope.launch {
+            container.settingsStore.spo2AutoSync.collect { _ui.value = _ui.value.copy(spo2Auto = it) }
+        }
+        viewModelScope.launch {
+            // Last outcome of a sync, persisted so it survives process death.
+            container.settingsStore.spo2LastResult.collect { r ->
+                _ui.value = _ui.value.copy(spo2LastSync = r)
             }
         }
         viewModelScope.launch {
@@ -229,6 +254,67 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    // ---- TailBridge (Garmin SpO2) ----
+
+    /** Persist URL + key and rebuild the client. Trims; blank URL disables the sync. */
+    fun saveTailBridge(url: String, key: String) {
+        viewModelScope.launch {
+            runCatching { container.settingsStore.setTailBridge(url, key) }
+                .onSuccess {
+                    container.refreshTailBridgeClient()
+                    _ui.value = _ui.value.copy(message = "TailBridge saved")
+                }
+                .onFailure { _ui.value = _ui.value.copy(message = "Save failed: ${it.message}") }
+        }
+    }
+
+    fun setSpo2Auto(enabled: Boolean) {
+        viewModelScope.launch { runCatching { container.settingsStore.setSpo2AutoSync(enabled) } }
+    }
+
+    /** Settings "Test connection": one request, human-readable verdict. */
+    fun testBridgeConnection() {
+        if (_ui.value.bridgeBusy) return
+        _ui.value = _ui.value.copy(bridgeBusy = true, bridgeResult = null)
+        viewModelScope.launch {
+            val savedUrl = container.settingsStore.cachedTailBridgeUrl
+            val savedKey = container.settingsStore.cachedTailBridgeKey
+            // Test what's on screen (unsaved edits included) so the user can
+            // fix a typo and verify before saving.
+            val url = _ui.value.bridgeUrl.ifBlank { savedUrl }
+            val key = _ui.value.bridgeKey.ifBlank { savedKey }
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    TailBridgeClient(url, key).probe()
+                }
+            } catch (e: Exception) {
+                "Could not test: ${e.message ?: e.javaClass.simpleName}"
+            }
+            _ui.value = _ui.value.copy(bridgeBusy = false, bridgeResult = result)
+        }
+    }
+
+    /** Settings "Sync now": forces a full catch-up against the saved bridge. */
+    fun syncSpo2Now() {
+        if (_ui.value.bridgeBusy) return
+        saveTailBridge(_ui.value.bridgeUrl, _ui.value.bridgeKey)
+        _ui.value = _ui.value.copy(bridgeBusy = true, bridgeResult = null)
+        viewModelScope.launch {
+            container.refreshTailBridgeClient()
+            val outcome = container.spo2Sync.sync(force = true)
+            container.settingsStore.recordSpo2Sync(
+                outcome.message(),
+                success = outcome is Spo2SyncCoordinator.Outcome.Synced ||
+                    outcome is Spo2SyncCoordinator.Outcome.UpToDate,
+            )
+            _ui.value = _ui.value.copy(
+                bridgeBusy = false,
+                bridgeResult = outcome.message(),
+                spo2LastSync = outcome.message(),
+            )
+        }
+    }
+
     companion object {
         fun factory(container: AppContainer) = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -325,6 +411,8 @@ fun SettingsScreen(viewModel: SettingsViewModel, onOpenExport: () -> Unit = {}) 
 
         AutomaticCaptureCard(viewModel)
 
+        GarminSpo2Card(viewModel)
+
         // Export (moved from the old bottom-bar tab)
         NightCard(Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -402,6 +490,88 @@ private fun AutomaticCaptureCard(viewModel: SettingsViewModel) {
                     style = MaterialTheme.typography.bodySmall,
                     color = if (it.startsWith("Fetched")) MaterialTheme.colorScheme.secondary
                     else MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * "Garmin oxygen (SpO₂)" section: TailBridge server URL + API key, a
+ * connection test, the auto-sync toggle and a "Sync now" catch-up. Each
+ * night's curve is pulled from the bridge and plotted on the night's detail
+ * page; Sploot only ever fetches nights it is missing.
+ */
+@Composable
+private fun GarminSpo2Card(viewModel: SettingsViewModel) {
+    val ui by viewModel.ui.collectAsState()
+    var url by androidx.compose.runtime.remember(ui.bridgeUrl) { androidx.compose.runtime.mutableStateOf(ui.bridgeUrl) }
+    var key by androidx.compose.runtime.remember(ui.bridgeKey) { androidx.compose.runtime.mutableStateOf(ui.bridgeKey) }
+
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Garmin oxygen (SpO₂)", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Pull each night's blood-oxygen curve, recorded by the Garmin " +
+                    "watch, through the TailBridge. Sploot fetches only nights it " +
+                    "is missing — once a night is stored it is never fetched again.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                label = { Text("TailBridge server URL") },
+                placeholder = { Text("http://twain:8001") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    autoCorrect = false,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri,
+                ),
+            )
+            OutlinedTextField(
+                value = key,
+                onValueChange = { key = it },
+                label = { Text("API key (X-App-Auth)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrect = false),
+            )
+
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Switch(checked = ui.spo2Auto, onCheckedChange = { viewModel.setSpo2Auto(it) })
+                Text(
+                    "  Fetch new nights automatically",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                DreamButton(onClick = { viewModel.saveTailBridge(url, key) }) { Text("Save") }
+                DreamButton(onClick = { viewModel.testBridgeConnection() }, enabled = !ui.bridgeBusy) {
+                    Text(if (ui.bridgeBusy && ui.bridgeResult == null) "Testing…" else "Test connection")
+                }
+                DreamOutlinedButton(onClick = { viewModel.syncSpo2Now() }, enabled = !ui.bridgeBusy) {
+                    Text("Sync now")
+                }
+                if (ui.bridgeBusy) CircularProgressIndicator(Modifier.height(18.dp))
+            }
+
+            val result = ui.bridgeResult ?: ui.spo2LastSync.takeIf { it.isNotBlank() }
+            result?.let {
+                val good = it.startsWith("Connected") || it.startsWith("Synced") ||
+                    it.startsWith("SpO2 nights are up")
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (good) MaterialTheme.colorScheme.secondary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }

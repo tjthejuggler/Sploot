@@ -52,6 +52,10 @@ import com.example.sploot.ui.components.SimpleLineChart
 import com.example.sploot.ui.components.StageDurationGrid
 import com.example.sploot.ui.components.StageLegend
 import com.example.sploot.ui.components.formatEpochClock
+import com.example.sploot.tailbridge.Spo2Night
+import com.example.sploot.tailbridge.Spo2Stats
+import com.example.sploot.tailbridge.Spo2StatsCalculator
+import com.example.sploot.ui.components.Spo2Chart
 import com.example.sploot.ui.theme.HrCurve
 import com.example.sploot.ui.theme.RmssdCurve
 import com.example.sploot.ui.theme.stageColor
@@ -80,6 +84,11 @@ class NightDetailViewModel(private val container: AppContainer) : ViewModel() {
         val rmssdPoints: List<Pair<Float, Float>> = emptyList(),
         val avgHr: Double? = null,
         val lowestHr: Double? = null,
+        /** Garmin overnight pulse-ox curve for this night's wake-up date, if synced. */
+        val spo2: Spo2Night? = null,
+        val spo2Stats: Spo2Stats? = null,
+        /** True while a one-off fetch for this night's curve is in flight. */
+        val spo2Loading: Boolean = false,
     )
 
     /** Per-session UI state so pager pages can load without clobbering each other. */
@@ -137,8 +146,41 @@ class NightDetailViewModel(private val container: AppContainer) : ViewModel() {
                 rmssdPoints = rmssdPoints,
                 avgHr = hrPoints.map { it.second }.average().takeIf { hrPoints.isNotEmpty() },
                 lowestHr = hrPoints.minByOrNull { it.second }?.second?.toDouble(),
+                spo2 = null,
             ))
+
+            // Garmin SpO2 curve for this night. Keyed by the wake-up date
+            // (same convention as Garmin's own attribution), and only
+            // attached when it actually overlaps the session in time so a
+            // nap on the same morning does not adopt the night's curve.
+            val date = SleepDates.nightDate(start, session.endEpochMs).toString()
+            val local = runCatching { container.spo2Repo.byDate(date) }.getOrNull()
+            val night = local?.takeIf { Spo2StatsCalculator.overlaps(it, start, session.endEpochMs ?: start) }
+                ?: local // date match alone is still better than nothing when times are odd
+            if (night != null) {
+                publishSpo2(sessionId, night)
+            } else {
+                // Not synced yet (bridge was off at breakfast, or this is an
+                // older night): try once for this specific date.
+                _uis.value = _uis.value.getValue(sessionId).let { cur ->
+                    _uis.value + (sessionId to cur.copy(spo2Loading = true))
+                }
+                val fetched = container.spo2Sync.fetchNight(date)
+                if (fetched != null) publishSpo2(sessionId, fetched)
+                _uis.value.getValue(sessionId).let { cur ->
+                    _uis.value = _uis.value + (sessionId to cur.copy(spo2Loading = false))
+                }
+            }
         }
+    }
+
+    private fun publishSpo2(sessionId: String, night: Spo2Night) {
+        val cur = _uis.value.getValue(sessionId)
+        _uis.value = _uis.value + (sessionId to cur.copy(
+            spo2 = night,
+            spo2Stats = Spo2StatsCalculator.compute(night),
+            spo2Loading = false,
+        ))
     }
 
     /**
@@ -400,6 +442,65 @@ private fun NightDetailPage(viewModel: NightDetailViewModel, pageId: String) {
                             showMean = false,
                         )
                     }
+                }
+            }
+        }
+
+        // ---- Oxygen (Garmin SpO2) card ----
+        val spo2 = ui.spo2
+        if (spo2 != null) {
+            item {
+                NightCard(Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        ) {
+                            SectionTitle("Oxygen (SpO₂)")
+                            scrub?.let {
+                                Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        ui.spo2Stats?.let { s ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                PanelMetric("average", "${s.avg.toInt()}%", Modifier.weight(1f))
+                                PanelMetric("lowest", "${s.lowest}%", Modifier.weight(1f))
+                                PanelMetric("< 90%", "${s.timeBelowThresholdPct.toInt()}%", Modifier.weight(1f))
+                                PanelMetric("ODI", "%.1f".format(s.odi), Modifier.weight(1f))
+                            }
+                        }
+                        Spo2Chart(night = spo2, onScrub = { scrub = it })
+                        ui.spo2Stats?.let { s ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                PanelMetric("median", "${s.median}%", Modifier.weight(1f))
+                                PanelMetric("desats", "${s.events}", Modifier.weight(1f))
+                                PanelMetric("recorded", "%.1fh".format(s.hours), Modifier.weight(1f))
+                            }
+                            Text(
+                                "Garmin watch via TailBridge · ${s.sampleCount} readings" +
+                                    (if (s.minutesBelowThreshold > 0.5) " · ${s.minutesBelowThreshold.toInt()} min below 90%" else "") +
+                                    " · solid-confidence readings ${s.goodConfidencePct.toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (ui.spo2Loading) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp))
+                    Text(
+                        "Fetching tonight's oxygen curve from the TailBridge…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

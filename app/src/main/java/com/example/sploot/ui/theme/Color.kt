@@ -60,6 +60,11 @@ val RhrMarker = Color(0xFFB4AEC0)
 val GridLine = Color(0xFF2E2840)
 val ScrubLine = StarWhite
 
+// Oxygen: a warm apricot so the SpO2 curve reads apart from the cool HR/HRV
+// lines; desaturations are tinted with the soft coral already used for Wake.
+val Spo2Curve = Color(0xFFF0C9A0)
+val Spo2LowTint = Color(0xFFEF8A80)
+
 /** Stage color for AASM codes 0..3 (Wake/Light/Deep/REM). */
 fun stageColor(stage: Int): Color = when (stage) {
     0 -> StageWake

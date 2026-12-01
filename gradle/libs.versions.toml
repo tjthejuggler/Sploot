@@ -26,6 +26,8 @@ lifecycleViewmodelCompose = "2.6.1"
 materialIconsExtended = "1.7.8"
 # Phase 12: automated btsnoop acquisition via Shizuku (uid shell)
 shizuku = "13.1.5"
+# Once-daily background sync of Garmin SpO2 nights from the TailBridge
+workManager = "2.10.5"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -83,6 +85,9 @@ androidx-compose-material-icons-extended = { group = "androidx.compose.material"
 # Shizuku (uid-shell command execution for btsnoop capture; artifacts on Maven Central)
 shizuku-api = { group = "dev.rikka.shizuku", name = "api", version.ref = "shizuku" }
 shizuku-provider = { group = "dev.rikka.shizuku", name = "provider", version.ref = "shizuku" }
+
+# WorkManager (periodic SpO2 sync; defers to a network being available)
+androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workManager" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

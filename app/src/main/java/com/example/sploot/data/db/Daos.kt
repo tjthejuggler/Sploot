@@ -95,3 +95,19 @@ interface DailyBaselineDao {
     @Query("SELECT * FROM daily_baselines ORDER BY date DESC")
     suspend fun all(): List<DailyBaselineEntity>
 }
+
+@Dao
+interface Spo2NightDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(row: Spo2NightEntity)
+
+    @Query("SELECT * FROM spo2_nights WHERE date = :date")
+    suspend fun byDate(date: String): Spo2NightEntity?
+
+    /** Every night that has a curve — used to work out which nights are still missing. */
+    @Query("SELECT date FROM spo2_nights")
+    suspend fun dates(): List<String>
+
+    @Query("DELETE FROM spo2_nights WHERE date = :date")
+    suspend fun delete(date: String)
+}

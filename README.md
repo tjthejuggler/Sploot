@@ -7,6 +7,11 @@ models, and wake up to a hypnogram, sleep summary and a recovery score.
 
 ## Architecture
 
+Sploot is 100 % local for sleep staging. The one optional network path is the
+**TailBridge** (your own self-hosted Garmin bridge on the Tailscale tailnet),
+used solely to pull the overnight SpO₂ curve a Garmin watch recorded — see
+*Garmin SpO₂ (TailBridge)* below.
+
 ```mermaid
 flowchart TD
     subgraph Ingestion
@@ -25,6 +30,8 @@ flowchart TD
     SUM --> UI[Compose UI: morning dashboard,<br/>trends, A/B compare, export]
     ORPH[OrphanSessionRecovery<br/>post-crash session rescue] --> RAW
     DB --> EXP[Export: CSV / JSON / EDF+ / ZIP]
+    TB[TailBridge: TailBridgeClient → Spo2SyncCoordinator<br/>WorkManager 24 h + app-open, one-shot per night] --> SPO2[(spo2_nights)]
+    SPO2 --> UI
 ```
 
 | Layer | Location |
@@ -34,6 +41,7 @@ flowchart TD
 | Signal pipeline (filter, epochs, features) | `.../signal/`, `.../features/` |
 | ONNX staging + HMM smoothing | `.../ml/` |
 | Room schema, repositories, summary | `.../data/` |
+| TailBridge client, SpO₂ sync + stats | `.../tailbridge/` |
 | Compose UI | `.../ui/` |
 | btsnoop import tooling | `.../ble/snoop/`, [docs/snoop_import.md](docs/snoop_import.md) |
 | Python training pipeline | [ml_pipeline/](ml_pipeline/) ([README](ml_pipeline/README.md)) |
@@ -90,6 +98,34 @@ Cohen's κ, per-stage duration deltas, coverage % and a 4×4 confusion matrix.
 Mismatched lengths are handled by epoch-index intersection with a reported
 coverage %.
 
+### Garmin SpO₂ (TailBridge)
+
+If you wear a Garmin watch at night with pulse-ox on, Sploot can show the
+overnight blood-oxygen curve next to the hypnogram. The watch data is fetched
+from Garmin by the **Tail** repo's `garmin_proxy` and served to the phone by
+its **TailBridge** over your tailnet — Sploot never talks to Garmin directly.
+
+1. **Settings → Garmin SpO₂ (TailBridge)**: enter the bridge URL
+   (e.g. `http://twain:8001`, the Tailscale MagicDNS name of the PC) and the
+   `ANDROID_PROXY_KEY` shared secret. **Test connection** runs `GET /health`
+   with those credentials and reports the server role.
+2. **Save**, then **Sync now** — or just open a night. Sync is deliberately
+   lazy and battery-friendly: it asks the bridge which nights exist
+   (`/api/v1/spo2/nights`), downloads **only nights not already stored**
+   (`/api/v1/spo2/night?date=`), and never re-fetches a stored night. A night
+   the bridge does not have yet is remembered for 3 h before being retried.
+3. It also runs on every app open and once a day via WorkManager (network
+   required, battery-not-low). If the PC was off at wake-up, the missing nights
+   are backfilled automatically the next time the bridge is reachable (last 14
+   days).
+
+Each night's page then gets an **Oxygen (SpO₂)** card: the per-minute curve
+(80–100 % axis, tinted band below 90 %, dashed mean, tap/drag to scrub),
+average, lowest, % time below 90 %, ODI-4 (desaturations ≥ 4 % per hour),
+median, desaturation count, hours recorded and the share of solid-confidence
+readings. Nights are matched by **wake-up date**, the same convention Garmin
+and Sploot both already use.
+
 ## Replacing the placeholder models
 
 The bundled ONNX models are **placeholders** (uniform-ish priors) until the
@@ -111,8 +147,11 @@ NSRR-trained models are produced by the Python pipeline. To install real ones:
 
 **Everything stays on the device.** Raw recordings, derived features, stages
 and summaries live in app-private storage and Room; export is user-initiated
-via SAF to a folder you choose. There is no network code beyond the Polar BLE
-link; no analytics, crash reporting or tracking of any kind.
+via SAF to a folder you choose. The only network code is the optional
+TailBridge client, which talks **exclusively to the URL you configure** on your
+own tailnet (plain HTTP over WireGuard, authenticated with your shared secret)
+to download Garmin SpO₂ nights; nothing is sent anywhere. No analytics, crash
+reporting or tracking of any kind.
 
 ## Current limitations
 
@@ -127,11 +166,21 @@ link; no analytics, crash reporting or tracking of any kind.
 ## Testing
 
 ```bash
-./gradlew testDebugUnitTest   # ~140 JVM unit tests incl. an 8 h synthetic-night
-                             # end-to-end regression (FullNightPipelineTest)
+./gradlew testDebugUnitTest   # 186 JVM unit tests incl. an 8 h synthetic-night
+                              # end-to-end regression (FullNightPipelineTest)
 ./gradlew lint                # Android lint
 ./gradlew assembleDebug       # debug APK
+
+# Live end-to-end check against the real TailBridge (device on the tailnet):
+KEY=... ./gradlew :app:connectedDebugAndroidTest \
+  -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true \
+  -PTAILBRIDGE_KEY="$KEY" \
+  -Pandroid.testInstrumentationRunnerArguments.class=com.example.sploot.Spo2LiveSyncTest
 ```
+
+> ⚠️ Without `leaveApksInstalledAfterRun` AGP **uninstalls the app after
+> instrumented tests**, which deletes the Room database (Android auto-backup
+> skips files > 25 MB). Always pass it on a device that holds real nights.
 
 ## 2026-11-01 — Shizuku snoop fetch: root cause & fix
 
@@ -215,3 +264,22 @@ Taste-level pass. The koala retreats; its world steps forward.
 - Validated against sleep² hypnograms digitized from diary screenshots (7 nights): acc 81.7%, κ 0.736 (heuristic baseline: 31%, κ 0.03).
 - New: `IbiSequencePreprocessor` (parity golden test vs `ml_pipeline/ibi_seq.py`), `OnnxIbiEngine`, `SleepStagingEngine.stageRawIbi`, Settings default engine switch.
 - Deferred: fine-tune on the user's own PPI nights once more parallel Sploot+sleep² nights are collected.
+
+## 2026-12-01 — Garmin SpO₂ overnight curve via TailBridge
+- New `tailbridge/` package: `TailBridgeClient` (HttpURLConnection, `X-App-Auth`), `Spo2NightParser`,
+  `Spo2StatsCalculator` (ODI-4, time < 90 %, median, confidence share), `Spo2Repository`,
+  `Spo2SyncCoordinator` (discovery → fetch-only-missing, 3 h not-found cache, never re-fetches a
+  stored night) and `Spo2SyncWorker` (24 h, CONNECTED + battery-not-low).
+- Room v1→v2: `spo2_nights` table (one row per wake-up date, samples as compact JSON). Migration
+  verified on device with all 23 nights / 517 k intervals intact.
+- Night detail: **Oxygen (SpO₂)** card with `Spo2Chart` (80–100 % axis, below-90 band, dashed mean,
+  gap splitting, scrub) + stats. Settings: **Garmin SpO₂ (TailBridge)** card (URL, key, auto-sync,
+  Test connection, Sync now). App-open sync + WorkManager period; backfills the last 14 days when
+  the bridge becomes reachable.
+- Manifest: `INTERNET`/`ACCESS_NETWORK_STATE`; cleartext permitted via `network_security_config`
+  (bridge is plain HTTP on the WireGuard tailnet).
+- Tail side (separate repo): `fetch_data.py` now extracts the per-minute series from
+  `get_sleep_data` (`spo2_night`), plus `--backfill-spo2`; proxy and bridge serve
+  `GET /api/v1/spo2/night?date=` and `GET /api/v1/spo2/nights?start_date=&end_date=`.
+- Tests: +14 JVM (parser, stats incl. the real 310-sample 2026-12-01 night) → 186 total; on-device
+  `Spo2LiveSyncTest` passes against the live bridge (310 samples, avg 94.0, lowest 83).

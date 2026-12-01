@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Sploot only makes network calls to the user's own TailBridge (a self-hosted
+  FastAPI service reached over the Tailscale tailnet). Tailscale encrypts the
+  transport (WireGuard), so the bridge is served as plain http:// and Android's
+  default cleartext block (targetSdk >= 28) would reject it. Cleartext is
+  therefore permitted; WireGuard + the X-App-Auth shared secret provide the
+  confidentiality and authentication that TLS normally would.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
