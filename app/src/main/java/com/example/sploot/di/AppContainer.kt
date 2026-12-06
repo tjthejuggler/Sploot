@@ -152,6 +152,14 @@ class SettingsStore(private val context: Context) {
     @Volatile var cachedEngineId: String = EngineRegistry.IBI
         private set
 
+    /** True once the 2026-12-06 contiguous-pair rMSSD summary backfill has run. */
+    private val summariesBackfilledKey = booleanPreferencesKey("summaries_rmssd_backfilled_v1")
+    val summariesBackfilled: Flow<Boolean> = context.settingsPrefs.data.map { it[summariesBackfilledKey] ?: false }
+
+    suspend fun markSummariesBackfilled() {
+        context.settingsPrefs.edit { it[summariesBackfilledKey] = true }
+    }
+
     suspend fun warmCache() {
         cachedEngineId = engineId.first()
         cachedTailBridgeUrl = tailBridgeUrl.first()

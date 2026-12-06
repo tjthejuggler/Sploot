@@ -4,6 +4,7 @@ import android.app.Application
 import com.example.sploot.di.AppContainer
 import com.example.sploot.tailbridge.Spo2SyncCoordinator
 import com.example.sploot.tailbridge.Spo2SyncWorker
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** Application entry: owns the manual-DI [AppContainer] singleton. */
@@ -45,6 +46,18 @@ class SplootApplication : Application() {
             runCatching {
                 if (container.restageAll.hasLegacyStagedNights(container.settingsStore.cachedEngineId)) {
                     container.restageAll.restageAll()
+                }
+            }
+            // One-shot migration (2026-12-06): recompute every stored night's
+            // summary with gap-aware rMSSD/SDNN. Older summaries were inflated
+            // by successive differences spanning artifact-removed beats — the
+            // same defect behind the spike at the start of the HRV charts. Raw
+            // intervals were always stored verbatim, so this is pure recompute.
+            runCatching {
+                if (!container.settingsStore.summariesBackfilled.first()) {
+                    val n = container.sessionRepo.recomputeLegacySummaries()
+                    container.settingsStore.markSummariesBackfilled()
+                    android.util.Log.i(TAG, "summary backfill: recomputed $n night(s)")
                 }
             }
             runCatching { container.deviceRepo.loadLastKnownDevice() }

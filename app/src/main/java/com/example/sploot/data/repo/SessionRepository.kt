@@ -195,6 +195,55 @@ open class SessionRepository(private val db: SplootDatabase) {
     // ---- summary pipeline ----
 
     /**
+     * One-shot migration for summaries computed before the contiguous-pair
+     * rMSSD/SDNN fix (2026-12-06). Older nights carry whole-night numbers that
+     * were inflated by differences spanning removed beats — the same defect
+     * that produced the start-of-night spike on the HRV chart. Raw intervals
+     * are untouched (they were always stored verbatim), so the summary and
+     * baseline row are simply recomputed from them.
+     *
+     * Nights are processed oldest-first so each morning score sees the
+     * trailing baseline built from already-corrected nights. The DataStore
+     * flag set by the caller makes the whole pass run at most once per
+     * install; this function itself is idempotent and safe to re-run.
+     *
+     * @return number of nights whose summary was recomputed.
+     */
+    suspend fun recomputeLegacySummaries(): Int {
+        val sessions = sessionDao.all()
+            .filter { it.endEpochMs != null }
+            .sortedBy { it.startEpochMs }
+        var recomputed = 0
+        for (session in sessions) {
+            val stages = hypnogram(session.id)
+            val ibis = intervals(session.id)
+            if (stages.isEmpty() && ibis.isEmpty()) continue
+            val before = summary(session.id)?.meanRmssdMs
+            val fresh = computeAndStoreSummary(session.id) ?: continue
+            recomputed++
+            println("SummaryMigration: ${session.id} rmssd $before -> ${fresh.meanRmssdMs}")
+        }
+        // Every baseline row now holds corrected rMSSD/RHR inputs, so the
+        // recovery scores must be re-derived against them (oldest first so
+        // each score sees a trailing window of corrected nights).
+        for (date in sessions.mapNotNull { s ->
+                s.endEpochMs?.let { com.example.sploot.SleepDates.nightDate(s.startEpochMs, it) }
+            }.distinct().sorted()) {
+            db.dailyBaselineDao().byDate(date.toString())?.let { row ->
+                val baselines = BaselineMath.computeBaselines(
+                    db.dailyBaselineDao().range(
+                        date.minusDays(59).toString(),
+                        date.minusDays(1).toString(),
+                    ),
+                )
+                val score = BaselineMath.recoveryScore(row.nocturnalRmssd, row.nocturnalRhrMin, baselines)
+                db.dailyBaselineDao().upsert(row.copy(recoveryScore = score))
+            }
+        }
+        return recomputed
+    }
+
+    /**
      * Loads stages + IBIs for [sessionId], computes the [SleepSummary] via
      * [SummaryCalculator], persists it on the session row and mirrors the
      * two baseline inputs (nocturnal rMSSD, lowest RHR) into

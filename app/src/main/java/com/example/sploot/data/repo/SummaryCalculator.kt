@@ -67,7 +67,7 @@ data class SleepSummary(
  *    Windows slide sample-by-sample over timestamp-ordered IBIs and require
  *    at least [MIN_IBIS_IN_WINDOW] samples.
  *  - rMSSD = sqrt(mean((IBI[i+1] - IBI[i])^2)) over the timestamp-ordered
- *    night series (standard formula, whole-night for now).
+ *    night series, over **contiguous** beat pairs only (see [successiveDiffs]).
  */
 object SummaryCalculator {
 
@@ -75,6 +75,17 @@ object SummaryCalculator {
     const val RHR_WINDOW_MS = 300_000L
     const val MIN_IBIS_IN_WINDOW = 3
     const val MIN_IBIS_FOR_RMSSD = 3
+
+    /**
+     * Two beats are a contiguous pair when the time between them is no longer
+     * than [GAP_FACTOR] × the first beat's own interval — i.e. no beat was
+     * dropped between them by the artifact filter (or the sensor). A pair
+     * spanning a removed beat is NOT a successive difference: its diff mostly
+     * encodes the missing beat's duration, which inflated rMSSD at sleep onset
+     * (steep HR trend + rejected beats) and produced the giant spike at the
+     * start of the nightly HRV charts.
+     */
+    const val GAP_FACTOR = 1.5
 
     fun calculate(stages: List<StagePoint>, ibis: List<IbiPoint>): SleepSummary {
         val ordered = stages.sortedBy { it.epochStartMs }
@@ -160,16 +171,129 @@ object SummaryCalculator {
 
     /** rMSSD in ms over timestamp-ordered IBIs, or null if fewer than 3 samples. */
     fun rmssd(ibis: List<IbiPoint>): Double? {
-        if (ibis.size < MIN_IBIS_FOR_RMSSD) return null
+        val diffs = successiveDiffs(ibis)
+        if (diffs.isEmpty()) return null
         var sumSq = 0.0
-        var n = 0
-        for (i in 1 until ibis.size) {
-            val d = (ibis[i].intervalMs - ibis[i - 1].intervalMs).toDouble()
-            sumSq += d * d
-            n++
-        }
-        return sqrt(sumSq / n)
+        for (d in diffs) sumSq += d * d
+        return sqrt(sumSq / diffs.size)
     }
+
+    /**
+     * Successive differences over **contiguous** beat pairs only.
+     *
+     * [IbiPoint.timestampMs] marks the END of each interval (the R-peak), so
+     * for two adjacent beats `b[i].ts - b[i-1].ts == b[i].intervalMs` holds
+     * exactly (Polar offline recordings) or to within a few ms (live PPI
+     * frames). When the artifact filter removes a beat, the remaining
+     * neighbours are one or more beats apart and their difference mostly
+     * measures the dropped beat, not autonomic modulation. Those pairs are
+     * skipped here. Pairs whose spacing is implausibly short (duplicate or
+     * overlapping timestamps) are skipped too.
+     *
+     * @return diffs in ms (signed), in timestamp order; empty when no pair qualifies.
+     */
+    fun successiveDiffs(ibis: List<IbiPoint>): DoubleArray {
+        if (ibis.size < 2) return DoubleArray(0)
+        val out = DoubleArray(ibis.size - 1)
+        var n = 0
+        var prev: IbiPoint? = null
+        for (cur in ibis) {
+            val p = prev
+            // A beat whose timestamp does not advance (duplicate, clock adjust,
+            // bad decode) is dropped outright: it is not a valid tachogram
+            // sample and must not serve as either side of a pair.
+            if (p != null && cur.timestampMs <= p.timestampMs) continue
+            if (p != null) {
+                val spacing = (cur.timestampMs - p.timestampMs).toDouble()
+                val contiguous = spacing <= GAP_FACTOR * p.intervalMs && spacing >= p.intervalMs / GAP_FACTOR
+                if (contiguous) out[n++] = (cur.intervalMs - p.intervalMs).toDouble()
+            }
+            prev = cur
+        }
+        return out.copyOf(n)
+    }
+
+    /**
+     * Rolling rMSSD curve for the nightly HRV chart, in the same units and
+     * with the same contiguous-pair rule as [rmssd] so the curve and the
+     * headline number agree.
+     *
+     * Differences between two rolling windows are evaluated over the beats
+     * *inside* each window, so a window that straddles a data gap never bridges
+     * it. Each point is only emitted once the window has been genuinely full
+     * ([minWindowMs] of signal AND at least [minPairs] contiguous pairs): the
+     * first seconds of a night would otherwise produce a 2–3 sample "rMSSD"
+     * that is orders of magnitude too large, which was the spike at the start
+     * of every chart.
+     *
+     * Per-window robust clamp: single differences larger than
+     * [MAX_DIFF_SIGMA] × the window's robust σ (mean |diff| × √(π/2)) are
+     * treated as residual ectopics the 20% filter let through and are limited
+     * to that bound. rMSSD
+     * is a squared statistic, so one 200 ms diff among 300 normal ones would
+     * otherwise still dominate the window.
+     *
+     * @param ibis timestamp-ordered, artifact-filtered beats.
+     * @param startMs night start (x = 0).
+     * @param totalMs night length for the x fraction.
+     * @return (xFraction 0..1, rMSSD ms) points, one per beat once warmed up.
+     */
+    fun rollingRmssdCurve(
+        ibis: List<IbiPoint>,
+        startMs: Long,
+        totalMs: Long,
+        windowMs: Long = RHR_WINDOW_MS,
+        minWindowMs: Long = ROLLING_MIN_WINDOW_MS,
+        minPairs: Int = ROLLING_MIN_PAIRS,
+    ): List<Pair<Float, Float>> {
+        if (ibis.size < 3 || totalMs <= 0) return emptyList()
+        val out = ArrayList<Pair<Float, Float>>(ibis.size)
+        var lo = 0
+        var hi = 0
+        while (hi < ibis.size) {
+            while (ibis[hi].timestampMs - ibis[lo].timestampMs > windowMs) lo++
+            val spanOk = ibis[hi].timestampMs - ibis[lo].timestampMs >= minWindowMs
+            if (spanOk) {
+                var n = 0
+                val absDiffs = DoubleArray(hi - lo)
+                var prev: IbiPoint? = null
+                for (i in lo..hi) {
+                    val cur = ibis[i]
+                    val p = prev
+                    // Same rules as [successiveDiffs]: drop non-advancing
+                    // beats entirely; only contiguous pairs contribute.
+                    if (p != null && cur.timestampMs <= p.timestampMs) continue
+                    if (p != null) {
+                        val spacing = (cur.timestampMs - p.timestampMs).toDouble()
+                        if (spacing <= GAP_FACTOR * p.intervalMs && spacing >= p.intervalMs / GAP_FACTOR) {
+                            absDiffs[n++] = kotlin.math.abs((cur.intervalMs - p.intervalMs).toDouble())
+                        }
+                    }
+                    prev = cur
+                }
+                if (n >= minPairs) {
+                    var absSum = 0.0
+                    for (i in 0 until n) absSum += absDiffs[i]
+                    // Robust spread proxy: mean |diff| (cheap, no sort) × sqrt(pi/2) ≈ σ.
+                    val sigma = (absSum / n) * 1.2533
+                    val cap = MAX_DIFF_SIGMA * sigma
+                    var clampedSq = 0.0
+                    for (i in 0 until n) {
+                        val a = if (absDiffs[i] > cap) cap else absDiffs[i]
+                        clampedSq += a * a
+                    }
+                    val frac = ((ibis[hi].timestampMs - startMs).toFloat() / totalMs).coerceIn(0f, 1f)
+                    out.add(frac to sqrt(clampedSq / n).toFloat())
+                }
+            }
+            hi++
+        }
+        return out
+    }
+
+    const val ROLLING_MIN_WINDOW_MS = 120_000L
+    const val ROLLING_MIN_PAIRS = 30
+    const val MAX_DIFF_SIGMA = 4.0
 
     /**
      * Lowest resting heart rate in bpm: highest 5-min rolling mean IBI

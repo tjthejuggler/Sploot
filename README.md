@@ -283,3 +283,25 @@ Taste-level pass. The koala retreats; its world steps forward.
   `GET /api/v1/spo2/night?date=` and `GET /api/v1/spo2/nights?start_date=&end_date=`.
 - Tests: +14 JVM (parser, stats incl. the real 310-sample 2026-12-01 night) → 186 total; on-device
   `Spo2LiveSyncTest` passes against the live bridge (310 samples, avg 94.0, lowest 83).
+
+## 2026-12-06 — Start-of-night HRV spike fix + summary backfill
+- Root cause: rMSSD (night summary **and** the HRV chart curve) formed successive
+  differences between *timestamp-adjacent* beats of the artifact-filtered series. When the
+  filter removes a beat, the remaining neighbours are ≥2 beats apart and their diff encodes the
+  dropped beat, not autonomic modulation. Sleep onset (steep HR fall) rejects the most beats, so
+  the error clustered at the chart's left edge; the chart also emitted a point after only 3 beats
+  (a "5-min rMSSD" over 1–2 diffs). `SimpleLineChart` auto-scales to max, so one spike flattened
+  the whole night.
+- `SummaryCalculator.successiveDiffs`: a pair counts only when the beat spacing is within
+  `[1/1.5, 1.5] × prev.intervalMs` (no beat dropped between them); duplicate timestamps are
+  dropped. Reused by `rmssd()` and the new `rollingRmssdCurve` so headline and curve agree.
+- `rollingRmssdCurve` (replaces the private `NightDetailViewModel.rollingRmssd`): emits only once
+  the window holds ≥2 min **and** ≥30 contiguous pairs; per-window |diff| > 4σ clamped so a
+  residual ectopic cannot dominate a squared statistic.
+- Backfill for past nights: raw intervals were always stored verbatim, so
+  `SessionRepository.recomputeLegacySummaries()` (oldest first) re-derives every summary, its
+  `daily_baselines` row and recovery score. Runs once per install at app start (DataStore flag
+  `summaries_rmssd_backfilled_v1`), before the morning capture. SDNN is unchanged (not a
+  difference statistic).
+- Tests: +8 JVM (gap after steep onset, duplicate timestamps, warm-up gate, ectopic clamp,
+  mid-night gap, backfill correctness + idempotency) → 194 total. ADR recorded in the graph.

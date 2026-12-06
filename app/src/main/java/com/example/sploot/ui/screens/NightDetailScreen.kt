@@ -41,6 +41,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.sploot.data.db.SleepStages
 import com.example.sploot.data.repo.IbiPoint
 import com.example.sploot.data.repo.SleepSummary
+import com.example.sploot.data.repo.SummaryCalculator
 import com.example.sploot.di.AppContainer
 import com.example.sploot.SleepDates
 import com.example.sploot.ui.components.HypnogramChart
@@ -62,7 +63,6 @@ import com.example.sploot.ui.theme.stageColor
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.sqrt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -133,8 +133,12 @@ class NightDetailViewModel(private val container: AppContainer) : ViewModel() {
                 if (cnt[i] > 0) i.toFloat() / hrByEpoch.size.coerceAtLeast(1) to (hrByEpoch[i] / cnt[i]).toFloat() else null
             }
 
-            // rolling 5-min rMSSD
-            val rmssdPoints = rollingRmssd(ibis, start, stageRows.size * epochMs)
+            // Rolling 5-min rMSSD over contiguous beat pairs, emitted only once
+            // the window is genuinely full (shared with the summary's math so
+            // the curve and the headline number agree).
+            val rmssdPoints = SummaryCalculator.rollingRmssdCurve(
+                ibis, start, stageRows.size * epochMs,
+            )
 
             _uis.value = _uis.value + (sessionId to Ui(
                 sessionId = sessionId,
@@ -208,29 +212,6 @@ class NightDetailViewModel(private val container: AppContainer) : ViewModel() {
             if (med > 0 && kotlin.math.abs(vals[i] - med) > 0.20 * med) keep[i] = false
         }
         return pass1.filterIndexed { i, r -> keep[i] }.map { IbiPoint(it.timestampMs, it.intervalMs) }
-    }
-
-    private fun rollingRmssd(ibis: List<IbiPoint>, startMs: Long, totalMs: Long): List<Pair<Float, Float>> {
-        if (ibis.size < 3 || totalMs <= 0) return emptyList()
-        val windowMs = 300_000L
-        val out = ArrayList<Pair<Float, Float>>()
-        var lo = 0
-        var hi = 0
-        while (hi < ibis.size) {
-            while (ibis[hi].timestampMs - ibis[lo].timestampMs > windowMs) lo++
-            val slice = ibis.subList(lo, hi + 1)
-            if (slice.size >= 3) {
-                var sumSq = 0.0
-                for (i in 1 until slice.size) {
-                    val d = (slice[i].intervalMs - slice[i - 1].intervalMs).toDouble()
-                    sumSq += d * d
-                }
-                val frac = ((slice.first().timestampMs - startMs).toFloat() / totalMs).coerceIn(0f, 1f)
-                out.add(frac to sqrt(sumSq / (slice.size - 1)).toFloat())
-            }
-            hi++
-        }
-        return out
     }
 
     companion object {
